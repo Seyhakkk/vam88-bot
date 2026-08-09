@@ -10,3 +10,6 @@ install_autostart.bat
 STOP ALL BOTS.ps1
 START BOT.bat
 UPDATE YT-DLP.bat
+DEPLOY TO GITHUB.bat
+*.bat
+*.ps1
