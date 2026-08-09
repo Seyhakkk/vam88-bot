@@ -86,6 +86,10 @@ MAX_UPLOAD_MB = int(CONFIG.get('max_upload_mb', 45))
 ENCODE_PRESET = CONFIG.get('encode_preset', 'faster')
 if ENCODE_PRESET not in ('ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'):
     ENCODE_PRESET = 'faster'
+# Upper bound (seconds) for one watermark/upscale encode so a slow video can
+# never hang the bot forever. On timeout the encode is abandoned with a clear
+# message instead of "stuck" forever.
+ENCODE_TIMEOUT = int(CONFIG.get('encode_timeout', 900))
 COOKIES_FILE = CONFIG.get('cookies_file', '').strip() or None
 # Convenience: if no cookies_file is set but a cookies.txt sits in this folder, use it.
 if not COOKIES_FILE and (BASE / 'cookies.txt').is_file():
@@ -264,10 +268,16 @@ def download_tikwm_fallback(url: str, workdir: Path, progress=None) -> Path | No
     return None
 
 
-def ffmpeg_cmd(*args) -> subprocess.CompletedProcess:
+def ffmpeg_cmd(*args, timeout: int | None = None) -> subprocess.CompletedProcess:
     cmd = ['ffmpeg', '-y', *args]
     log.info('ffmpeg: %s', ' '.join(cmd))
-    proc = subprocess.run(cmd, capture_output=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f'Encoding timed out after {timeout}s — the video is very large '
+            f'for the server. Try /hd off, or a shorter video.'
+        ) from exc
     if proc.returncode != 0:
         tail = (proc.stderr or b'').decode('utf-8', errors='replace')[-600:]
         raise RuntimeError(f'ffmpeg failed ({proc.returncode}): {tail.strip()}')
@@ -374,6 +384,7 @@ def add_watermark(src: Path, dst: Path, logo: Path, logo_px: int, opacity: float
         '-c:a', 'copy',
         '-movflags', '+faststart',
         str(dst),
+        timeout=ENCODE_TIMEOUT,
     )
 
 
@@ -595,7 +606,7 @@ def release_lock():
         pass
 
 
-BOT_VERSION = 'v2.4-fast'
+BOT_VERSION = 'v2.5-live'
 
 
 async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
@@ -815,7 +826,22 @@ async def process_and_send(update: Update, ctx: ContextTypes.DEFAULT_TYPE, url: 
                 log.warning('No audio in download — TikTok withheld the audio stream for %s', url)
             await edit_status('🎨 Adding your logo…')
 
-            out, thumb = await asyncio.to_thread(process_video, video, workdir, settings)
+            # Encode runs in a worker thread; meanwhile ping the user every 30s
+            # so a big video never looks "stuck".
+            loop = asyncio.get_running_loop()
+            encode_task = loop.run_in_executor(None, process_video, video, workdir, settings)
+            out = thumb = None
+            waited = 0
+            while True:
+                try:
+                    out, thumb = await asyncio.wait_for(asyncio.shield(encode_task), timeout=30)
+                    break
+                except asyncio.TimeoutError:
+                    waited += 30
+                    await edit_status(
+                        f'🎨 Adding your logo… still working ({waited // 60}:{waited % 60:02d}) — '
+                        'big video on a small server, hang on!'
+                    )
             await edit_status('📤 Uploading…')
 
             kwargs = {
