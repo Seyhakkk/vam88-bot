@@ -61,7 +61,27 @@ That's it. Send a TikTok link to your bot and it answers with the watermarked vi
 | `/pos tr` | Corner: `tl` `tr` `bl` `br` |
 | `/opacity 0.8` | Logo transparency (0.05–1.0) |
 | `/hd 2` | Upscale the video 2x (1 = off, up to 4 = 4K) — sharper output, bigger file |
+| `/tts hello` | **Text to voice** — converts any text into a voice message (free Microsoft neural voices, auto language detection) |
 | *(send an image)* | Set the watermark logo — just send a photo or file to the bot |
+
+## 2b. Text-to-voice 🎙️
+
+Send `/tts <text>` and the bot replies with a natural voice message. The language
+is **auto-detected** from the characters, or you can force one with a 2-letter prefix:
+
+| Code | Language |
+|---|---|
+| `/tts km: សួស្តី` | Khmer |
+| `/tts th: สวัสดี` | Thai |
+| `/tts vi: xin chào` | Vietnamese |
+| `/tts zh: 你好` | Chinese |
+| `/tts id: halo` | Indonesian |
+| `/tts ms: hai` | Malay |
+| `/tts hi: नमस्ते` | Hindi |
+| `/tts en: hello` | English (default) |
+
+Powered by [edge-tts](https://github.com/rany2/edge-tts) (Microsoft Edge neural
+voices) — free, no API key, no account. Works on the server too, nothing to set up.
 
 ## 3. Your logo (the watermark)
 

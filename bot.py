@@ -18,6 +18,8 @@ Commands:
   /pos POS  - position: tl | tr | bl | br   (top-left, top-right, bottom-left, bottom-right)
   /opacity  - /opacity 0.3 .. /opacity 1.0
   /hd N     - upscale output: 1 (off) | 2 | 3 | 4  (4 = 4K)
+  /tts TEXT  - turn text into a voice message (auto language detect,
+               or pick a language: /tts km: <text>, /tts th: <text> ...)
 
 CLI (no Telegram needed, for testing):
   python bot.py selftest            - builds a test video and watermarks it
@@ -99,6 +101,33 @@ URL_RE = re.compile(r'https?://[^\s<>"\'()]+', re.I)
 TIKTOK_RE = re.compile(r'(?:tiktok\.com|douyin\.com)', re.I)
 POSITIONS = {'tl': '{pad}:{pad}', 'tr': 'W-w-{pad}:{pad}', 'bl': '{pad}:H-h-{pad}', 'br': 'W-w-{pad}:H-h-{pad}'}
 VIDEO_EXTS = {'.mp4', '.mov', '.mkv', '.webm', '.avi'}
+
+# ----------------------------------------------------------------------------
+# Text-to-speech (edge-tts: free Microsoft neural voices, no API key needed)
+# ----------------------------------------------------------------------------
+# /tts <text> — speak any text. Language is auto-detected from the characters,
+# or forced with a prefix: /tts km <text>, /tts th <text>, etc.
+TTS_DEFAULT_VOICE = 'en-US-JennyNeural'
+TTS_VOICES = {
+    'en': 'en-US-JennyNeural',
+    'km': 'km-KH-SreymomNeural',   # Khmer
+    'th': 'th-TH-PremwadeeNeural', # Thai
+    'vi': 'vi-VN-HoaiMyNeural',    # Vietnamese
+    'zh': 'zh-CN-XiaoxiaoNeural',  # Chinese
+    'id': 'id-ID-GadisNeural',     # Indonesian
+    'ms': 'ms-MY-YasminNeural',    # Malay
+    'hi': 'hi-IN-SwaraNeural',     # Hindi
+}
+# Script ranges used for auto-detection (first match wins, order matters).
+TTS_SCRIPTS = [
+    ('km', [0x1780, 0x17FF]),  # Khmer
+    ('th', [0x0E00, 0x0E7F]),  # Thai
+    ('zh', [0x4E00, 0x9FFF]),  # CJK (Chinese)
+    ('hi', [0x0900, 0x097F]),  # Devanagari (Hindi)
+]
+# Vietnamese is Latin-based: detect its distinctive diacritic letters.
+TTS_VIETNAMESE_CHARS = set('ăâđêôơưĂÂĐÊÔƠƯ') | {c for c in 'áàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ'}
+TTS_MAX_CHARS = 2000  # keep requests quick + under Telegram's audio limits
 
 logging.basicConfig(
     level=logging.INFO,
@@ -606,7 +635,95 @@ def release_lock():
         pass
 
 
-BOT_VERSION = 'v2.5-live'
+BOT_VERSION = 'v2.6-tts'
+
+
+# ----------------------------------------------------------------------------
+# Text-to-speech helpers
+# ----------------------------------------------------------------------------
+
+def detect_tts_voice(text: str) -> str:
+    """Pick a voice by sniffing the script of the text (Vietnamese needs
+    special handling since it is Latin-based)."""
+    for lang, (lo, hi) in TTS_SCRIPTS:
+        if any(lo <= ord(ch) <= hi for ch in text):
+            return TTS_VOICES[lang]
+    if any(ch in TTS_VIETNAMESE_CHARS for ch in text):
+        return TTS_VOICES['vi']
+    return TTS_DEFAULT_VOICE
+
+
+async def cmd_tts(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
+    """/tts <text> — convert text into a voice message. Use /tts km <text>
+    (or th/vi/zh/id/ms/hi/en) to force a language; otherwise it is
+    auto-detected from the characters."""
+    if not is_allowed(update.effective_user.id):
+        await update.message.reply_text('🔒 Sorry, this bot is private.')
+        return
+
+    args = (update.message.text or '').split(maxsplit=1)
+    if len(args) < 2 or not args[1].strip():
+        await update.message.reply_text(
+            '🎙️ <b>Text-to-speech</b>\n\n'
+            'Usage: <code>/tts hello world</code> — I\'ll send it as a voice message '
+            '(language is auto-detected).\n\n'
+            'Force a language with <code>lang:</code> prefix:\n'
+            '<code>/tts km: សួស្តី</code> · <code>/tts th: สวัสดี</code> · '
+            '<code>/tts vi: xin chào</code> · <code>/tts zh: 你好</code> · '
+            '<code>/tts id: halo</code> · <code>/tts ms: hai</code> · '
+            '<code>/tts hi: नमस्ते</code> · <code>/tts en: hello</code>',
+            parse_mode='HTML',
+        )
+        return
+
+    raw = args[1].strip()
+    # Optional 2-letter language prefix with a colon so it can never clash with
+    # normal words: /tts km: សួស្តី  (a bare "/tts hi there" stays English —
+    # "hi" would otherwise look like the Hindi code).
+    m = re.match(r'^([a-z]{2}):\s*(.+)$', raw, re.I)
+    lang = m.group(1).lower() if m and m.group(1).lower() in TTS_VOICES else None
+    text = m.group(2).strip() if lang else raw
+
+    if not text:
+        await update.message.reply_text('⚠️ Write some text after the command — e.g. <code>/tts hello</code>', parse_mode='HTML')
+        return
+    if len(text) > TTS_MAX_CHARS:
+        await update.message.reply_text(
+            f'⚠️ That\'s {len(text)} characters — maximum is {TTS_MAX_CHARS}. Send a shorter text.'
+        )
+        return
+
+    voice = TTS_VOICES[lang] if lang else detect_tts_voice(text)
+    lang_name = {'en': 'English', 'km': 'Khmer', 'th': 'Thai', 'vi': 'Vietnamese',
+                 'zh': 'Chinese', 'id': 'Indonesian', 'ms': 'Malay', 'hi': 'Hindi'}
+    label = lang_name.get(lang or '', 'auto-detected')
+
+    status = await update.message.reply_text('🎙️ Speaking…')
+    try:
+        import edge_tts
+    except ImportError:
+        await status.edit_text('❌ TTS is not installed on this server yet (missing <code>edge-tts</code>).', parse_mode='HTML')
+        return
+
+    try:
+        with tempfile.TemporaryDirectory(prefix='tts_') as tmp:
+            mp3 = Path(tmp) / 'voice.mp3'
+            # edge-tts is fully async (aiohttp) — awaiting it directly lets the
+            # event loop keep polling while the network request is in flight.
+            await edge_tts.Communicate(text, voice).save(str(mp3))
+            await status.edit_text('📤 Sending…')
+            with open(mp3, 'rb') as f:
+                await _ctx.bot.send_audio(
+                    chat_id=update.effective_chat.id,
+                    audio=f,
+                    title='🎙️ Text-to-Speech',
+                    performer=f'Vam Bot · {label}',
+                    caption=text[:200],
+                )
+            await status.edit_text(f'✅ Done — {label} voice · <code>{voice}</code>', parse_mode='HTML')
+    except Exception as exc:  # noqa: BLE001 - surface the failure cleanly
+        log.exception('TTS failed')
+        await status.edit_text(f'❌ Could not make the voice message: {exc}')
 
 
 async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
@@ -616,7 +733,9 @@ async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
         '1️⃣ Ask you: <b>With Logo</b> or <b>Without Logo</b> (tap a button)\n'
         '2️⃣ Download the video\n'
         '3️⃣ Send it back to you\n\n'
-        'Example: <code>https://www.tiktok.com/@user/video/123456</code>',
+        'Example: <code>https://www.tiktok.com/@user/video/123456</code>\n\n'
+        '🎙️ <b>Text-to-voice:</b> send <code>/tts hello</code> and I\'ll speak it back '
+        'as a voice message (auto-detects language, or use <code>/tts km …</code>).',
         parse_mode='HTML',
     )
 
@@ -632,7 +751,8 @@ async def cmd_help(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
         '/size 12 — logo size as %% of video width\n'
         '/pos tr — tl | tr | bl | br\n'
         '/opacity 0.8 — logo transparency\n'
-        '/hd 2 — upscale video 2x (1 = off, up to 4 = 4K)\n\n'
+        '/hd 2 — upscale video 2x (1 = off, up to 4 = 4K)\n'
+        '/tts hello — text to voice (auto language, or <code>/tts km …</code>)\n\n'
         '📷 <b>Set your logo:</b> just send me an image (photo or file) '
         'and I will save it as the watermark. Solid-color/blank images are '
         'rejected so a working logo is never overwritten by mistake.\n\n'
@@ -986,6 +1106,7 @@ def run_bot() -> None:
     app.add_handler(CommandHandler('pos', on_pos))
     app.add_handler(CommandHandler('opacity', on_opacity))
     app.add_handler(CommandHandler('hd', on_hd))
+    app.add_handler(CommandHandler('tts', cmd_tts))
     # Images received in chat become the watermark logo (registered BEFORE text
     # so a photo with a caption is treated as a logo, not a link).
     app.add_handler(MessageHandler(
