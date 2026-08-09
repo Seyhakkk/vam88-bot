@@ -116,6 +116,15 @@ def has_video_stream(path: Path) -> bool:
     return b'video' in out.stdout
 
 
+def has_audio_stream(path: Path) -> bool:
+    out = subprocess.run(
+        ['ffprobe', '-v', 'error', '-select_streams', 'a',
+         '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', str(path)],
+        capture_output=True,
+    )
+    return b'audio' in out.stdout
+
+
 def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
     """Download a TikTok (or any yt-dlp supported) video. Returns (file, title).
 
@@ -123,8 +132,12 @@ def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
     So we retry with short waits, and fall back to TikTok's embed URL which
     uses a different endpoint and usually still works.
     """
+    # Prefer the full video+audio merge: TikTok often serves the video and
+    # audio as SEPARATE streams, so picking a single file can give a silent,
+    # smaller video. Fall back through: best mp4+audio -> single best mp4 ->
+    # any video+audio combo -> whatever is available.
     opts = {
-        'format': 'best[ext=mp4]/best',
+        'format': 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b',
         'outtmpl': str(workdir / 'src.%(ext)s'),
         'merge_output_format': 'mp4',
         'quiet': True,
@@ -169,6 +182,8 @@ def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
     video = next((p for p in workdir.glob('src.*') if p.suffix.lower() in VIDEO_EXTS), None)
     if video is None or not has_video_stream(video):
         raise RuntimeError('Download finished but no playable video file was found.')
+    if not has_audio_stream(video):
+        log.warning('Downloaded video has NO audio stream (%s) - source may be a silent/photo post', video.name)
     return video, f'{title} {uploader}'.strip()
 
 
@@ -502,7 +517,7 @@ def release_lock():
         pass
 
 
-BOT_VERSION = 'v2-buttons'
+BOT_VERSION = 'v2.1-audio'
 
 
 async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
