@@ -8,5 +8,6 @@
   "logo_position": "tl",
   "watermark_enabled": true,
   "max_upload_mb": 45,
+  "encode_preset": "faster",
   "cookies_file": ""
 }

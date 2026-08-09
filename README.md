@@ -104,6 +104,7 @@ Defaults are set to match the badge look you showed:
 | `logo_position` | Default corner: `tl` (top-left) `tr` `bl` `br` |
 | `logo_auto_transparent` | Auto-remove a black logo background (badge look off)? Default `false` |
 | `watermark_enabled` | Watermark on by default? |
+| `encode_preset` | Speed/quality: `faster` (default, good balance) · `medium` (best quality, slower) · `veryfast`/`ultrafast` (fastest) |
 | `upscale` | Default upscale factor: `1` (off), `2`, `3`, `4` (4K) |
 | `max_upload_mb` | Telegram upload limit guard (bots: 50 MB max) |
 | `cookies_file` | Optional path to a cookies.txt if TikTok blocks you |

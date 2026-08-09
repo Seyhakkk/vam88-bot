@@ -80,6 +80,12 @@ LOGO_SIZE = float(CONFIG.get('logo_size', 12))  # % of video width
 LOGO_OPACITY = max(0.05, min(1.0, float(CONFIG.get('logo_opacity', 1.0))))
 LOGO_POS = CONFIG.get('logo_position', 'tl')
 MAX_UPLOAD_MB = int(CONFIG.get('max_upload_mb', 45))
+# Encode speed/quality trade-off: 'faster' is a good balance (~2x faster than
+# 'medium' with barely visible difference at our bitrate). 'medium' = max
+# quality, 'veryfast' = max speed, 'ultrafast' = fastest.
+ENCODE_PRESET = CONFIG.get('encode_preset', 'faster')
+if ENCODE_PRESET not in ('ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'):
+    ENCODE_PRESET = 'faster'
 COOKIES_FILE = CONFIG.get('cookies_file', '').strip() or None
 # Convenience: if no cookies_file is set but a cookies.txt sits in this folder, use it.
 if not COOKIES_FILE and (BASE / 'cookies.txt').is_file():
@@ -351,13 +357,14 @@ def add_watermark(src: Path, dst: Path, logo: Path, logo_px: int, opacity: float
     # Encode with a quality preset and slightly MORE bitrate than the source.
     # Re-encoding always loses a generation: using the source's exact bitrate
     # with a fast preset makes the output visibly blockier/softer ("drops").
-    # medium preset + ~20% more bitrate ≈ same file size, near-identical look.
+    # ~20% more bitrate + a fast preset ≈ same file size, near-identical look.
+    # Preset is configurable (config.json "encode_preset") to trade speed/quality.
     if vbr:
         target_vbr = min(int(vbr * 1.2 * u * u), 40_000_000)  # 4x pixels at 2x upscale
-        vcodec = ['-c:v', 'libx264', '-preset', 'medium', '-b:v', str(target_vbr),
+        vcodec = ['-c:v', 'libx264', '-preset', ENCODE_PRESET, '-b:v', str(target_vbr),
                   '-maxrate', str(int(target_vbr * 1.15)), '-bufsize', str(int(target_vbr * 2))]
     else:
-        vcodec = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '20']
+        vcodec = ['-c:v', 'libx264', '-preset', ENCODE_PRESET, '-crf', '20']
     input_args = [a for p in inputs for a in ('-i', p)]
     ffmpeg_cmd(
         *input_args,
@@ -588,7 +595,7 @@ def release_lock():
         pass
 
 
-BOT_VERSION = 'v2.3-auto'
+BOT_VERSION = 'v2.4-fast'
 
 
 async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
