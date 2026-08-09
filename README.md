@@ -1,18 +1,24 @@
 # 🎬 TikTok Watermark Bot
 
-Paste a TikTok link into your Telegram chat → the bot downloads the video,
-adds your logo watermark, and sends the video back. Nothing else to do.
+Paste a TikTok link into your Telegram chat → the bot **asks whether you want
+the video with or without your logo** (tap a button) → downloads the video,
+adds your logo if you chose it, and sends the video back. Nothing else to do.
 
 ```
 You:  https://www.tiktok.com/@someone/video/123456789
+Bot:  🎬 Got it! How do you want the video?
+      [🎬 With Logo]  [🎥 Without Logo]  [❌ Cancel]
+You:  (tap 🎬 With Logo)
 Bot:  ⏳ Downloading video…
-      🎨 Adding your logo…  (automatic)
+      🎨 Adding your logo…
       📤 Uploading…
       ✅ Done! [video with your logo attached]
 
-The returned video keeps the **original resolution, frame rate and roughly the original file size**
-(the encoder uses a quality preset at ~1.2x the source bitrate so the video looks
-like the original instead of losing quality; audio is copied untouched).
+The button choice applies to that one video only — your saved /logo setting
+stays untouched. The returned video keeps the **original resolution, frame
+rate and roughly the original file size** (the encoder uses a quality preset
+at ~1.2x the source bitrate so the video looks like the original instead of
+losing quality; audio is copied untouched).
 ```
 
 ## 1. Setup (on this PC)

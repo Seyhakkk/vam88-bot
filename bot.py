@@ -7,6 +7,8 @@ adds your logo watermark with ffmpeg, and sends the video back.
 
 Works locally (START BOT.bat) and on any server (see Dockerfile).
 
+Send a link → the bot asks: **With Logo** or **Without Logo** (tap a button).
+
 Commands:
   /start    - welcome + how to use
   /help     - all commands
@@ -36,8 +38,15 @@ import time
 from pathlib import Path
 
 import yt_dlp
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 
 # Windows consoles often use cp1252 — force UTF-8 so emoji/logs print safely.
 for _stream in (sys.stdout, sys.stderr):
@@ -88,6 +97,10 @@ log = logging.getLogger('smsbot')
 
 # Set by run_bot(); used by on_text. Kept module-level for simplicity.
 _settings_provider = None
+
+# A TikTok link waiting for the user to choose "with logo / without logo"
+# on the inline buttons. Keyed by user id; replaced if they send a new link.
+_pending_links: dict[int, str] = {}
 
 
 # ----------------------------------------------------------------------------
@@ -492,9 +505,9 @@ def release_lock():
 async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         '🎬 <b>TikTok Watermark Bot</b>\n\n'
-        'Just send me a TikTok link and I will:\n'
-        '1️⃣ Download the video\n'
-        '2️⃣ Add your logo\n'
+        'Send me a TikTok link and I will:\n'
+        '1️⃣ Ask you: <b>With Logo</b> or <b>Without Logo</b> (tap a button)\n'
+        '2️⃣ Download the video\n'
         '3️⃣ Send it back to you\n\n'
         'Example: <code>https://www.tiktok.com/@user/video/123456</code>',
         parse_mode='HTML',
@@ -503,6 +516,8 @@ async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_help(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
+        '<b>How it works</b>\n'
+        'Send a TikTok link → tap <b>🎬 With Logo</b> or <b>🎥 Without Logo</b>.\n\n'
         '<b>Commands</b>\n'
         '/start — welcome\n'
         '/myid — your user ID\n'
@@ -658,12 +673,32 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if _settings_provider is None:
         await update.message.reply_text('Bot is still starting, try again in a moment.')
         return
-    settings = _settings_provider(user.id)
-    settings['logo'] = LOGO
 
-    status = None
+    # Ask the user: with or without logo? The chosen answer applies only to
+    # this one video — their saved /logo setting is left untouched.
+    _pending_links[user.id] = url
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton('🎬 With Logo', callback_data='wm:on')],
+        [InlineKeyboardButton('🎥 Without Logo', callback_data='wm:off')],
+        [InlineKeyboardButton('❌ Cancel', callback_data='wm:cancel')],
+    ])
+    await update.message.reply_text(
+        '🎬 Got it! How do you want the video?',
+        reply_markup=keyboard,
+    )
+
+
+async def process_and_send(update: Update, ctx: ContextTypes.DEFAULT_TYPE, url: str, settings: dict, status):
+    """Download -> watermark -> upload -> done message, editing `status` throughout."""
+    # Editing the status message is never fatal: if the user deleted the
+    # message, edits fail silently but the video still gets sent below.
+    async def edit_status(text: str, parse_mode=None):
+        try:
+            await status.edit_text(text, parse_mode=parse_mode)
+        except Exception:  # noqa: BLE001 - message may be gone, keep going
+            pass
+
     try:
-        status = await update.message.reply_text('⏳ Downloading video…')
         with tempfile.TemporaryDirectory(prefix='twb_') as tmp:
             workdir = Path(tmp)
             loop = asyncio.get_running_loop()
@@ -675,10 +710,10 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                     pass
 
             video, title = await asyncio.to_thread(download_video, url, workdir, progress)
-            await status.edit_text('🎨 Adding your logo…')
+            await edit_status('🎨 Adding your logo…')
 
             out, thumb = await asyncio.to_thread(process_video, video, workdir, settings)
-            await status.edit_text('📤 Uploading…')
+            await edit_status('📤 Uploading…')
 
             kwargs = {
                 'chat_id': update.effective_chat.id,
@@ -695,7 +730,7 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                         f.close()
 
             hd = float(settings.get('upscale', 1.0))
-            await status.edit_text(
+            await edit_status(
                 f'✅ Done! {out.stat().st_size / 1024 / 1024:.1f} MB\n'
                 f'Watermark: {"ON" if settings["watermark"] else "OFF"} · '
                 f'{settings["size"]:.0f}% size · opacity {settings["opacity"]:.2f}'
@@ -703,31 +738,58 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             )
     except Exception as exc:  # noqa: BLE001 - surface any failure to the user
         log.exception('Processing failed for %s', url)
-        if status is not None:
-            try:
-                hint = ''
-                err = str(exc)
-                if 'TikTok' in err and ('Unable to extract' in err or 'rehydration' in err or 'Unexpected response' in err):
-                    hint = ('\n\n💡 TikTok is blocking downloads from this computer for a moment '
-                            '(rate limit). Try the <b>same link again in 1-2 minutes</b>.\n'
-                            'If it keeps happening, set up <code>cookies.txt</code> — see the README, '
-                            'section "Troubleshooting".')
-                elif 'Log in for access' in err or 'may not be comfortable' in err or 'comfortable for some audiences' in err:
-                    hint = ('\n\n🔞 This video is <b>age-restricted by TikTok</b> — TikTok only shows it '
-                            'to logged-in accounts, so the bot can\'t download it without cookies.\n\n'
-                            '<b>Fix (2 minutes):</b>\n'
-                            '1. In Chrome, install the extension <b>"Get cookies.txt LOCALLY"</b>\n'
-                            '2. Open tiktok.com and <b>log in</b>\n'
-                            '3. Click the extension → <b>Export</b> → save as <code>cookies.txt</code>\n'
-                            '4. Put it in the bot folder (same place as bot.py)\n'
-                            '5. Restart the bot — age-restricted videos will now work')
-                await status.edit_text(
-                    f'❌ Something went wrong:\n<code>{html.escape(err)}</code>{hint}\n\n'
-                    'Try the link again, or a different video.',
-                    parse_mode='HTML',
-                )
-            except Exception:  # noqa: BLE001 - never crash the handler
-                pass
+        hint = ''
+        err = str(exc)
+        if 'TikTok' in err and ('Unable to extract' in err or 'rehydration' in err or 'Unexpected response' in err):
+            hint = ('\n\n💡 TikTok is blocking downloads from this computer for a moment '
+                    '(rate limit). Try the <b>same link again in 1-2 minutes</b>.\n'
+                    'If it keeps happening, set up <code>cookies.txt</code> — see the README, '
+                    'section "Troubleshooting".')
+        elif 'Log in for access' in err or 'may not be comfortable' in err or 'comfortable for some audiences' in err:
+            hint = ('\n\n🔞 This video is <b>age-restricted by TikTok</b> — TikTok only shows it '
+                    'to logged-in accounts, so the bot can\'t download it without cookies.\n\n'
+                    '<b>Fix (2 minutes):</b>\n'
+                    '1. In Chrome, install the extension <b>"Get cookies.txt LOCALLY"</b>\n'
+                    '2. Open tiktok.com and <b>log in</b>\n'
+                    '3. Click the extension → <b>Export</b> → save as <code>cookies.txt</code>\n'
+                    '4. Put it in the bot folder (same place as bot.py)\n'
+                    '5. Restart the bot — age-restricted videos will now work')
+        await edit_status(
+            f'❌ Something went wrong:\n<code>{html.escape(err)}</code>{hint}\n\n'
+            'Try the link again, or a different video.',
+            parse_mode='HTML',
+        )
+
+
+async def on_choice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Inline button pressed: 'wm:on' / 'wm:off' / 'wm:cancel'."""
+    q = update.callback_query
+    await q.answer()
+    user = q.from_user
+    url = _pending_links.pop(user.id, None)
+
+    if q.data == 'wm:cancel':
+        try:
+            await q.edit_message_text('❌ Cancelled.')
+        except Exception:  # noqa: BLE001 - message may already be gone
+            pass
+        return
+
+    if url is None:
+        try:
+            await q.edit_message_text('⏳ That request is no longer active — send the link again.')
+        except Exception:  # noqa: BLE001
+            pass
+        return
+
+    settings = dict(_settings_provider(user.id))
+    settings['logo'] = LOGO
+    settings['watermark'] = q.data == 'wm:on'
+    try:
+        await q.edit_message_text('⏳ Downloading video…')
+    except Exception:  # noqa: BLE001 - message may be gone, keep going
+        pass
+    await process_and_send(update, ctx, url, settings, q.message)
 
 
 def run_bot() -> None:
@@ -795,6 +857,8 @@ def run_bot() -> None:
     app.add_handler(MessageHandler(
         (filters.TEXT | filters.CAPTION) & ~filters.COMMAND, on_text,
     ))
+    # Inline buttons: "With Logo / Without Logo / Cancel" after a link.
+    app.add_handler(CallbackQueryHandler(on_choice, pattern=r'^wm:'))
 
     print('🤖 Bot is running… (Ctrl+C to stop)')
     app.run_polling()
