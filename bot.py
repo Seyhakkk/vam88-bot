@@ -35,6 +35,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import yt_dlp
@@ -175,6 +177,23 @@ def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
             break
 
     if last_err is not None:
+        # One more try via a different TikTok API hostname — some regions/rate
+        # limits only affect the default host.
+        log.info('Retrying via alternate TikTok API hostname…')
+        alt_opts = dict(opts)
+        alt_opts['extractor_args'] = {'tiktok': {'api_hostname': ['api16-normal-c-useast1a.tiktokv.com']}}
+        try:
+            with yt_dlp.YoutubeDL(alt_opts) as ydl:
+                info = ydl.extract_info(url, download=True) or {}
+            last_err = None
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+
+    if last_err is not None:
+        log.info('yt-dlp candidates failed (%s); trying TikWM API fallback', str(last_err)[:80])
+        alt = download_tikwm_fallback(url, workdir, progress)
+        if alt is not None:
+            return alt, 'video'
         raise last_err
 
     title = info.get('title') or info.get('id') or 'video'
@@ -183,8 +202,60 @@ def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
     if video is None or not has_video_stream(video):
         raise RuntimeError('Download finished but no playable video file was found.')
     if not has_audio_stream(video):
-        log.warning('Downloaded video has NO audio stream (%s) - source may be a silent/photo post', video.name)
+        # TikTok sometimes withholds the audio on public links (rate-limited
+        # videos fall back to a silent file). Try the automatic no-cookies
+        # fallback; only if that also fails do we keep the silent video.
+        log.warning('yt-dlp result has NO audio — trying TikWM API fallback for sound')
+        alt = download_tikwm_fallback(url, workdir, progress)
+        if alt is not None:
+            log.info('Using TikWM fallback instead (video has audio)')
+            return alt, title
+        log.warning('TikWM fallback unavailable — keeping the silent video')
     return video, f'{title} {uploader}'.strip()
+
+
+def download_tikwm_fallback(url: str, workdir: Path, progress=None) -> Path | None:
+    """Automatic last-resort downloader (no cookies needed).
+
+    TikWM is a free public TikTok mirror API that returns the full video with
+    audio (no watermark). Used when yt-dlp fails or returns a silent file.
+    Returns the downloaded video path (with audio) or None.
+    """
+    if progress is not None:
+        progress('🔄 TikTok blocked the audio — trying an automatic fix…')
+    try:
+        api = 'https://www.tikwm.com/api/?url=' + urllib.parse.quote(url, safe='')
+        req = urllib.request.Request(
+            api,
+            headers={
+                'User-Agent': ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                               'AppleWebKit/537.36 (KHTML, like Gecko) '
+                               'Chrome/126.0 Safari/537.36'),
+            },
+        )
+        with urllib.request.urlopen(req, timeout=25) as r:
+            data = json.loads(r.read().decode('utf-8', errors='replace'))
+        play = (data.get('data') or {}).get('play')
+        if not play:
+            log.warning('TikWM fallback: no play URL in response')
+            return None
+        out = workdir / 'src_tikwm.mp4'
+        with yt_dlp.YoutubeDL({
+            'format': 'best',
+            'outtmpl': str(out),
+            'quiet': True,
+            'no_warnings': True,
+            'socket_timeout': 30,
+            'retries': 1,
+        }) as ydl:
+            ydl.download([play])
+        if out.is_file() and has_video_stream(out) and has_audio_stream(out):
+            log.info('TikWM fallback OK: %s (%d KB, with audio)', out.name, out.stat().st_size // 1024)
+            return out
+        log.warning('TikWM fallback downloaded but has no audio/video stream')
+    except Exception as exc:  # noqa: BLE001 - fallback must never break the pipeline
+        log.warning('TikWM fallback failed: %s', str(exc)[:150])
+    return None
 
 
 def ffmpeg_cmd(*args) -> subprocess.CompletedProcess:
@@ -517,7 +588,7 @@ def release_lock():
         pass
 
 
-BOT_VERSION = 'v2.2-cookies'
+BOT_VERSION = 'v2.3-auto'
 
 
 async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
@@ -757,9 +828,10 @@ async def process_and_send(update: Update, ctx: ContextTypes.DEFAULT_TYPE, url: 
             hd = float(settings.get('upscale', 1.0))
             note = ''
             if silent_src:
-                note = ('\n\n⚠️ <b>This video has no sound</b> — TikTok blocked the audio stream '
-                        'for downloads (rate-limited/private).\n'
-                        'Set up <code>cookies.txt</code> to fix it — see /help.')
+                note = ('\n\n⚠️ <b>This video has no sound</b> — TikTok blocked the audio '
+                        'even after the automatic fix. Try a different video, '
+                        'or set up <code>cookies.txt</code> (see /help) for the most '
+                        'reliable downloads.')
             await edit_status(
                 f'✅ Done! {out.stat().st_size / 1024 / 1024:.1f} MB\n'
                 f'Watermark: {"ON" if settings["watermark"] else "OFF"} · '

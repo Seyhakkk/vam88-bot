@@ -180,6 +180,13 @@ export one from your browser.
 | Bot replies but no video | Video is over 50 MB — bot auto-shrinks, but Telegram may still refuse; try another video |
 | Private TikTok account videos | TikTok may block downloads; needs cookies |
 
+> 🔇 **No sound on some videos?** TikTok sometimes withholds the audio on
+> public download links (especially when rate-limiting). The bot now **automatically
+> retries through a public mirror API** (tikwm.com) which returns the full
+> video with sound — no cookies needed. Note: that means silent-video links
+> are forwarded to a third-party mirror service, and fallback videos come out
+> slightly smaller (sound > resolution).
+
 ### Fixing TikTok blocks with cookies.txt (recommended)
 
 1. In **Chrome/Edge**, install the **"Get cookies.txt LOCALLY"** extension
