@@ -134,10 +134,10 @@ def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
     """
     # Prefer the full video+audio merge: TikTok often serves the video and
     # audio as SEPARATE streams, so picking a single file can give a silent,
-    # smaller video. Fall back through: best mp4+audio -> single best mp4 ->
-    # any video+audio combo -> whatever is available.
+    # smaller video. Merge ANY best video with ANY best audio first, then
+    # fall back to a single mp4 file, then any single file.
     opts = {
-        'format': 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b',
+        'format': 'bv*+ba/b[ext=mp4]/b',
         'outtmpl': str(workdir / 'src.%(ext)s'),
         'merge_output_format': 'mp4',
         'quiet': True,
@@ -517,7 +517,7 @@ def release_lock():
         pass
 
 
-BOT_VERSION = 'v2.1-audio'
+BOT_VERSION = 'v2.2-cookies'
 
 
 async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
@@ -546,7 +546,11 @@ async def cmd_help(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
         '/hd 2 — upscale video 2x (1 = off, up to 4 = 4K)\n\n'
         '📷 <b>Set your logo:</b> just send me an image (photo or file) '
         'and I will save it as the watermark. Solid-color/blank images are '
-        'rejected so a working logo is never overwritten by mistake.',
+        'rejected so a working logo is never overwritten by mistake.\n\n'
+        '🔊 <b>Video has no sound?</b> TikTok sometimes blocks the audio for '
+        'downloads. Fix: add a <code>cookies.txt</code> file (see the README '
+        'section "Fixing TikTok blocks with cookies.txt"). It also unlocks '
+        'the full resolution.',
         parse_mode='HTML',
     )
 
@@ -728,6 +732,9 @@ async def process_and_send(update: Update, ctx: ContextTypes.DEFAULT_TYPE, url: 
                     pass
 
             video, title = await asyncio.to_thread(download_video, url, workdir, progress)
+            silent_src = not has_audio_stream(video)
+            if silent_src:
+                log.warning('No audio in download — TikTok withheld the audio stream for %s', url)
             await edit_status('🎨 Adding your logo…')
 
             out, thumb = await asyncio.to_thread(process_video, video, workdir, settings)
@@ -748,11 +755,18 @@ async def process_and_send(update: Update, ctx: ContextTypes.DEFAULT_TYPE, url: 
                         f.close()
 
             hd = float(settings.get('upscale', 1.0))
+            note = ''
+            if silent_src:
+                note = ('\n\n⚠️ <b>This video has no sound</b> — TikTok blocked the audio stream '
+                        'for downloads (rate-limited/private).\n'
+                        'Set up <code>cookies.txt</code> to fix it — see /help.')
             await edit_status(
                 f'✅ Done! {out.stat().st_size / 1024 / 1024:.1f} MB\n'
                 f'Watermark: {"ON" if settings["watermark"] else "OFF"} · '
                 f'{settings["size"]:.0f}% size · opacity {settings["opacity"]:.2f}'
-                + (f' · HD {hd:g}x' if hd > 1.01 else ''),
+                + (f' · HD {hd:g}x' if hd > 1.01 else '')
+                + note,
+                parse_mode='HTML',
             )
     except Exception as exc:  # noqa: BLE001 - surface any failure to the user
         log.exception('Processing failed for %s', url)

@@ -3,8 +3,11 @@ bot.log
 bot_console.log
 bot.lock
 
-# Secrets — never commit your TikTok cookies
-cookies.txt
+# TikTok cookies: OPT-IN to include for the server.
+# Your repo is private, so committing cookies.txt lets the Northflank bot
+# download audio + full resolution. Un-comment the line below AFTER you add
+# the file (refresh it occasionally - sessions expire).
+# cookies.txt
 
 # Logo backups (only the current logo.png should be committed)
 logo_backup*.png
