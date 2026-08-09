@@ -502,9 +502,12 @@ def release_lock():
         pass
 
 
+BOT_VERSION = 'v2-buttons'
+
+
 async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        '🎬 <b>TikTok Watermark Bot</b>\n\n'
+        f'🎬 <b>TikTok Watermark Bot</b> <code>{BOT_VERSION}</code>\n\n'
         'Send me a TikTok link and I will:\n'
         '1️⃣ Ask you: <b>With Logo</b> or <b>Without Logo</b> (tap a button)\n'
         '2️⃣ Download the video\n'
@@ -861,6 +864,7 @@ def run_bot() -> None:
     app.add_handler(CallbackQueryHandler(on_choice, pattern=r'^wm:'))
 
     print('🤖 Bot is running… (Ctrl+C to stop)')
+    log.info('Started %s — link → With Logo/Without Logo buttons', BOT_VERSION)
     app.run_polling()
 
 
