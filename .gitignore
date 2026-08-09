@@ -1,0 +1,22 @@
+# Logs & runtime state
+bot.log
+bot_console.log
+bot.lock
+
+# Secrets — never commit your TikTok cookies
+cookies.txt
+
+# Logo backups (only the current logo.png should be committed)
+logo_backup*.png
+
+# Local output
+out/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Windows launcher extras (local only — not needed on the server)
+*.bat
+*.ps1
+install_autostart.bat

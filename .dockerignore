@@ -1,0 +1,12 @@
+bot.log
+bot_console.log
+bot.lock
+cookies.txt
+logo_backup*.png
+out/
+__pycache__/
+*.pyc
+install_autostart.bat
+STOP ALL BOTS.ps1
+START BOT.bat
+UPDATE YT-DLP.bat
