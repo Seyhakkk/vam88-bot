@@ -2,8 +2,9 @@
 """
 TikTok Watermark Bot
 --------------------
-Paste a TikTok link into the chat → the bot downloads the video,
-adds your logo watermark with ffmpeg, and sends the video back.
+Paste a TikTok / Facebook / Instagram link into the chat → the bot
+downloads the video, adds your logo watermark with ffmpeg, and sends the
+video back.
 
 Works locally (START BOT.bat) and on any server (see Dockerfile).
 
@@ -99,6 +100,17 @@ if not COOKIES_FILE and (BASE / 'cookies.txt').is_file():
 
 URL_RE = re.compile(r'https?://[^\s<>"\'()]+', re.I)
 TIKTOK_RE = re.compile(r'(?:tiktok\.com|douyin\.com)', re.I)
+# Sites the bot can download: TikTok (+Douyin), Facebook (+fb.watch),
+# Instagram (+instagr.am). yt-dlp handles all of them.
+SUPPORTED_RE = re.compile(
+    r'(?:tiktok\.com|douyin\.com|facebook\.com|fb\.watch|instagram\.com|instagr\.am)',
+    re.I,
+)
+
+
+def is_tiktok_url(url: str) -> bool:
+    """True if the link belongs to TikTok/Douyin (gets the TikTok-specific retries)."""
+    return bool(TIKTOK_RE.search(url))
 POSITIONS = {'tl': '{pad}:{pad}', 'tr': 'W-w-{pad}:{pad}', 'bl': '{pad}:H-h-{pad}', 'br': 'W-w-{pad}:H-h-{pad}'}
 VIDEO_EXTS = {'.mp4', '.mov', '.mkv', '.webm', '.avi'}
 
@@ -190,10 +202,12 @@ def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
         'writethumbnail': True,
     }
 
+    tiktok = is_tiktok_url(url)
     candidates = [url]
-    m = re.search(r'(?:tiktok\.com|douyin\.com)/(?:@[\w.-]+/)?(?:video|photo)/(\d+)', url, re.I)
-    if m:
-        candidates.append(f'https://www.tiktok.com/embed/v2/{m.group(1)}')
+    if tiktok:
+        m = re.search(r'(?:tiktok\.com|douyin\.com)/(?:@[\w.-]+/)?(?:video|photo)/(\d+)', url, re.I)
+        if m:
+            candidates.append(f'https://www.tiktok.com/embed/v2/{m.group(1)}')
 
     delays = [0, 10, 25]
     last_err: Exception | None = None
@@ -215,7 +229,7 @@ def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
         if last_err is None:
             break
 
-    if last_err is not None:
+    if last_err is not None and tiktok:
         # One more try via a different TikTok API hostname — some regions/rate
         # limits only affect the default host.
         log.info('Retrying via alternate TikTok API hostname…')
@@ -229,10 +243,11 @@ def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
             last_err = exc
 
     if last_err is not None:
-        log.info('yt-dlp candidates failed (%s); trying TikWM API fallback', str(last_err)[:80])
-        alt = download_tikwm_fallback(url, workdir, progress)
-        if alt is not None:
-            return alt, 'video'
+        if tiktok:
+            log.info('yt-dlp candidates failed (%s); trying TikWM API fallback', str(last_err)[:80])
+            alt = download_tikwm_fallback(url, workdir, progress)
+            if alt is not None:
+                return alt, 'video'
         raise last_err
 
     title = info.get('title') or info.get('id') or 'video'
@@ -241,15 +256,20 @@ def download_video(url: str, workdir: Path, progress=None) -> tuple[Path, str]:
     if video is None or not has_video_stream(video):
         raise RuntimeError('Download finished but no playable video file was found.')
     if not has_audio_stream(video):
-        # TikTok sometimes withholds the audio on public links (rate-limited
-        # videos fall back to a silent file). Try the automatic no-cookies
-        # fallback; only if that also fails do we keep the silent video.
-        log.warning('yt-dlp result has NO audio — trying TikWM API fallback for sound')
-        alt = download_tikwm_fallback(url, workdir, progress)
-        if alt is not None:
-            log.info('Using TikWM fallback instead (video has audio)')
-            return alt, title
-        log.warning('TikWM fallback unavailable — keeping the silent video')
+        if tiktok:
+            # TikTok sometimes withholds the audio on public links (rate-limited
+            # videos fall back to a silent file). Try the automatic no-cookies
+            # fallback; only if that also fails do we keep the silent video.
+            log.warning('yt-dlp result has NO audio — trying TikWM API fallback for sound')
+            alt = download_tikwm_fallback(url, workdir, progress)
+            if alt is not None:
+                log.info('Using TikWM fallback instead (video has audio)')
+                return alt, title
+            log.warning('TikWM fallback unavailable — keeping the silent video')
+        else:
+            # Facebook/Instagram: some videos are silent, and some need a
+            # logged-in session to fetch audio — send what we got as-is.
+            log.warning('Downloaded video has no audio stream — sending it as-is')
     return video, f'{title} {uploader}'.strip()
 
 
@@ -428,11 +448,11 @@ def reencode_smaller(src: Path, dst: Path, crf: int):
     )
 
 
-def make_thumb(src_webp: Path, dst_jpg: Path):
-    """Convert the downloaded webp thumbnail to jpg (best effort)."""
-    if not src_webp.is_file():
+def make_thumb(src_image: Path, dst_jpg: Path):
+    """Convert the downloaded thumbnail (webp/jpg) to jpg (best effort)."""
+    if not src_image.is_file():
         return None
-    ffmpeg_cmd('-i', str(src_webp), '-vf', 'scale=320:-1', str(dst_jpg))
+    ffmpeg_cmd('-i', str(src_image), '-vf', 'scale=320:-1', str(dst_jpg))
     return dst_jpg if dst_jpg.is_file() else None
 
 
@@ -468,7 +488,10 @@ def process_video(video: Path, workdir: Path, settings: dict) -> tuple[Path, Pat
         crf += 2
 
     thumb = None
-    webp = next(workdir.glob('src.webp'), None)
+    # TikTok saves webp thumbnails; Facebook/Instagram usually save jpg.
+    webp = (next(workdir.glob('src.webp'), None)
+            or next(workdir.glob('src.jpg'), None)
+            or next(workdir.glob('src.jpeg'), None))
     if webp is not None:
         try:
             thumb = make_thumb(webp, workdir / 'thumb.jpg')
@@ -547,9 +570,9 @@ async def on_logo_image(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text('🔒 Sorry, this bot is private.')
         return
     msg = update.message
-    # A photo caption with a TikTok link is a download request, not a logo.
+    # A photo caption with a supported video link is a download request, not a logo.
     caption = msg.caption or ''
-    if TIKTOK_RE.search(caption):
+    if SUPPORTED_RE.search(caption):
         return await on_text(update, _ctx)
 
     src = None
@@ -635,7 +658,7 @@ def release_lock():
         pass
 
 
-BOT_VERSION = 'v2.6-tts'
+BOT_VERSION = 'v2.7-multi'
 
 
 # ----------------------------------------------------------------------------
@@ -729,11 +752,14 @@ async def cmd_tts(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
 async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f'🎬 <b>TikTok Watermark Bot</b> <code>{BOT_VERSION}</code>\n\n'
-        'Send me a TikTok link and I will:\n'
+        'Send me a <b>TikTok, Facebook or Instagram</b> link and I will:\n'
         '1️⃣ Ask you: <b>With Logo</b> or <b>Without Logo</b> (tap a button)\n'
         '2️⃣ Download the video\n'
         '3️⃣ Send it back to you\n\n'
-        'Example: <code>https://www.tiktok.com/@user/video/123456</code>\n\n'
+        'Examples:\n'
+        '<code>https://www.tiktok.com/@user/video/123456</code>\n'
+        '<code>https://www.facebook.com/watch/?v=123456</code>\n'
+        '<code>https://www.instagram.com/reel/abcdef/</code>\n\n'
         '🎙️ <b>Text-to-voice:</b> send <code>/tts hello</code> and I\'ll speak it back '
         'as a voice message (auto-detects language, or use <code>/tts km …</code>).',
         parse_mode='HTML',
@@ -743,7 +769,8 @@ async def cmd_start(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
 async def cmd_help(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         '<b>How it works</b>\n'
-        'Send a TikTok link → tap <b>🎬 With Logo</b> or <b>🎥 Without Logo</b>.\n\n'
+        'Send a TikTok / Facebook / Instagram link → tap <b>🎬 With Logo</b> '
+        'or <b>🎥 Without Logo</b>.\n\n'
         '<b>Commands</b>\n'
         '/start — welcome\n'
         '/myid — your user ID\n'
@@ -756,8 +783,9 @@ async def cmd_help(update: Update, _ctx: ContextTypes.DEFAULT_TYPE):
         '📷 <b>Set your logo:</b> just send me an image (photo or file) '
         'and I will save it as the watermark. Solid-color/blank images are '
         'rejected so a working logo is never overwritten by mistake.\n\n'
-        '🔊 <b>Video has no sound?</b> TikTok sometimes blocks the audio for '
-        'downloads. Fix: add a <code>cookies.txt</code> file (see the README '
+        '🔊 <b>Video has no sound / can\'t download?</b> TikTok sometimes blocks '
+        'the audio, and Facebook/Instagram need a logged-in session for some '
+        'videos. Fix: add a <code>cookies.txt</code> file (see the README, '
         'section "Fixing TikTok blocks with cookies.txt"). It also unlocks '
         'the full resolution.',
         parse_mode='HTML',
@@ -889,14 +917,17 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     url_match = URL_RE.search(text)
     if not url_match:
         await update.message.reply_text(
-            'Send me a TikTok link, e.g. <code>https://www.tiktok.com/@user/video/123</code>',
+            'Send me a TikTok, Facebook or Instagram link, e.g. '
+            '<code>https://www.tiktok.com/@user/video/123</code>',
             parse_mode='HTML',
         )
         return
     url = url_match.group(0)
-    if not TIKTOK_RE.search(url):
+    if not SUPPORTED_RE.search(url):
         await update.message.reply_text(
-            'That link is not TikTok — send a <code>tiktok.com</code> link.',
+            'That link is not supported — send a link from '
+            '<code>tiktok.com</code>, <code>facebook.com</code> or '
+            '<code>instagram.com</code>.',
             parse_mode='HTML',
         )
         return
@@ -981,10 +1012,15 @@ async def process_and_send(update: Update, ctx: ContextTypes.DEFAULT_TYPE, url: 
             hd = float(settings.get('upscale', 1.0))
             note = ''
             if silent_src:
-                note = ('\n\n⚠️ <b>This video has no sound</b> — TikTok blocked the audio '
-                        'even after the automatic fix. Try a different video, '
-                        'or set up <code>cookies.txt</code> (see /help) for the most '
-                        'reliable downloads.')
+                if is_tiktok_url(url):
+                    note = ('\n\n⚠️ <b>This video has no sound</b> — TikTok blocked the audio '
+                            'even after the automatic fix. Try a different video, '
+                            'or set up <code>cookies.txt</code> (see /help) for the most '
+                            'reliable downloads.')
+                else:
+                    note = ('\n\n⚠️ <b>This video has no sound</b> — it came out silent. '
+                            'Some Facebook/Instagram videos are silent, or need a '
+                            'logged-in session (<code>cookies.txt</code>, see /help).')
             await edit_status(
                 f'✅ Done! {out.stat().st_size / 1024 / 1024:.1f} MB\n'
                 f'Watermark: {"ON" if settings["watermark"] else "OFF"} · '
@@ -997,11 +1033,17 @@ async def process_and_send(update: Update, ctx: ContextTypes.DEFAULT_TYPE, url: 
         log.exception('Processing failed for %s', url)
         hint = ''
         err = str(exc)
-        if 'TikTok' in err and ('Unable to extract' in err or 'rehydration' in err or 'Unexpected response' in err):
+        tiktok = is_tiktok_url(url)
+        if tiktok and 'TikTok' in err and ('Unable to extract' in err or 'rehydration' in err or 'Unexpected response' in err):
             hint = ('\n\n💡 TikTok is blocking downloads from this computer for a moment '
                     '(rate limit). Try the <b>same link again in 1-2 minutes</b>.\n'
                     'If it keeps happening, set up <code>cookies.txt</code> — see the README, '
                     'section "Troubleshooting".')
+        elif not tiktok and any(k in err.lower() for k in ('login required', 'log in', 'private account', 'sign in', 'authentication')):
+            hint = ('\n\n🔒 This video needs a <b>logged-in account</b> — Facebook and '
+                    'Instagram often require one. Fix: export a <code>cookies.txt</code> '
+                    'from a logged-in browser session and put it in the bot folder '
+                    '(see the README, section "Fixing TikTok blocks with cookies.txt").')
         elif 'Log in for access' in err or 'may not be comfortable' in err or 'comfortable for some audiences' in err:
             hint = ('\n\n🔞 This video is <b>age-restricted by TikTok</b> — TikTok only shows it '
                     'to logged-in accounts, so the bot can\'t download it without cookies.\n\n'

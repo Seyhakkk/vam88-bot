@@ -15,6 +15,9 @@ logo_backup*.png
 # Local output
 out/
 
+# Deploy archives (Northflank builds straight from git — don't commit zips)
+vam88-bot-deploy.zip
+
 # Python caches
 __pycache__/
 *.pyc

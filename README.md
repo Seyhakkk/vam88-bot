@@ -1,8 +1,9 @@
 # 🎬 TikTok Watermark Bot
 
-Paste a TikTok link into your Telegram chat → the bot **asks whether you want
-the video with or without your logo** (tap a button) → downloads the video,
-adds your logo if you chose it, and sends the video back. Nothing else to do.
+Paste a **TikTok, Facebook or Instagram** link into your Telegram chat → the
+bot **asks whether you want the video with or without your logo** (tap a
+button) → downloads the video, adds your logo if you chose it, and sends the
+video back. Nothing else to do.
 
 ```
 You:  https://www.tiktok.com/@someone/video/123456789
@@ -47,7 +48,11 @@ Start it — either double-click **`START BOT.bat`** or run:
 python bot.py
 ```
 
-That's it. Send a TikTok link to your bot and it answers with the watermarked video.
+That's it. Send a TikTok, Facebook or Instagram link to your bot and it answers with the watermarked video.
+
+> 🌐 Supported sites: `tiktok.com` · `douyin.com` · `facebook.com` / `fb.watch` · `instagram.com` / `instagr.am`.
+> TikTok gets the automatic anti-block retries + no-cookies mirror fallback; Facebook/Instagram videos that
+> require a logged-in account need a `cookies.txt` (see Troubleshooting).
 
 ## 2. Commands
 
